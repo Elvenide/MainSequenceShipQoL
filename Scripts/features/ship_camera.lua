@@ -1524,6 +1524,7 @@ local function StartScrollPoll()
     local myGen = ScrollPollGen
     local lastClock = os.clock()
     local lastTelemClock = 0.0
+    local cachedWidgetSub = nil
     EnsureScrollKeyTables()
 
     local function TickBody()
@@ -1536,6 +1537,7 @@ local function StartScrollPoll()
 
         local pc = Core.GetLocalPlayerController()
         if not Core.IsValidObj(pc) then
+            cachedWidgetSub = nil
             if ActiveShipAddr and SavedOriginalCamera[ActiveShipAddr] then
                 RestoreShipCameraSnapshot(SavedOriginalCamera[ActiveShipAddr])
                 SavedOriginalCamera[ActiveShipAddr] = nil
@@ -1569,9 +1571,20 @@ local function StartScrollPoll()
         local dt = math.max(0.001, math.min(0.05, now - lastClock))
         lastClock = now
 
+        -- Fast O(1) blocking check (NEVER call Core.IsAnyBlockingMenuOpen per-frame; it runs 7x GUObjectArray scans!)
         local showCursor = false
         pcall(function() showCursor = (pc.bShowMouseCursor == true) end)
-        local blocking = showCursor or ((Core.IsAnyBlockingMenuOpen and Core.IsAnyBlockingMenuOpen(pc)) == true)
+        local hasCurrentWin = false
+        if not showCursor then
+            if not Core.IsValidObj(cachedWidgetSub) then
+                cachedWidgetSub = Core.GetWorldSubsystem(pc, Core.PATHS.WidgetSubsystemClass)
+            end
+            if Core.IsValidObj(cachedWidgetSub) then
+                pcall(function() hasCurrentWin = Core.IsValidObj(cachedWidgetSub.CurrentWindow) end)
+            end
+        end
+        local blocking = showCursor or hasCurrentWin
+            or (Core.IsSelectingAnyRegisteredKeybind and Core.IsSelectingAnyRegisteredKeybind() == true)
         local needsApply = false
 
         if not blocking then
@@ -1632,7 +1645,7 @@ local function StartScrollPoll()
             ApplyShipCameraState(pc, false)
         end
 
-        if (now - lastTelemClock) >= 0.08 then
+        if (now - lastTelemClock) >= 0.15 then
             lastTelemClock = now
             pcall(UpdateShipTelemetry, shipActor, shipObj, pc)
         end
