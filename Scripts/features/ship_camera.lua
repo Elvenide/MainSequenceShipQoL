@@ -1524,7 +1524,12 @@ local function StartScrollPoll()
     local myGen = ScrollPollGen
     local lastClock = os.clock()
     local lastTelemClock = 0.0
+    local lastBoostCheckClock = 0.0
+    local cachedIsBoosting = false
     local cachedWidgetSub = nil
+    local cachedShipObj = nil
+    local cachedShipObjAddr = nil
+    local cachedShipActor = nil
     EnsureScrollKeyTables()
 
     local function TickBody()
@@ -1532,12 +1537,15 @@ local function StartScrollPoll()
             if myGen == ScrollPollGen then
                 ScrollPollActive = false
             end
-            return false
+            return false, false
         end
 
         local pc = Core.GetLocalPlayerController()
         if not Core.IsValidObj(pc) then
             cachedWidgetSub = nil
+            cachedShipObj = nil
+            cachedShipObjAddr = nil
+            cachedShipActor = nil
             if ActiveShipAddr and SavedOriginalCamera[ActiveShipAddr] then
                 RestoreShipCameraSnapshot(SavedOriginalCamera[ActiveShipAddr])
                 SavedOriginalCamera[ActiveShipAddr] = nil
@@ -1548,11 +1556,34 @@ local function StartScrollPoll()
             ScrollPollActive = false
             ResetTelemetryTrack()
             UpdateShipLegend()
-            return false
+            return false, false
         end
 
-        local shipActor, shipObj = GetPilotedShipActor(pc)
+        -- Fast cached ship lookup: avoid calling GetPilotedShipActor (GetActor/Actors/GetViewTarget) 120x/sec
+        local shipObj, shipActor = nil, nil
+        local okShip, curShipObj = pcall(function()
+            local po = pc.PlayerObject
+            return Core.IsValidObj(po) and po.PilotedShip or nil
+        end)
+        if okShip and Core.IsValidObj(curShipObj) then
+            local sAddr = curShipObj:GetAddress()
+            if sAddr == cachedShipObjAddr and Core.IsValidObj(cachedShipActor) then
+                shipObj = curShipObj
+                shipActor = cachedShipActor
+            else
+                shipActor, shipObj = GetPilotedShipActor(pc)
+                if Core.IsValidObj(shipActor) and Core.IsValidObj(shipObj) then
+                    cachedShipObj = shipObj
+                    cachedShipObjAddr = shipObj:GetAddress()
+                    cachedShipActor = shipActor
+                end
+            end
+        end
+
         if not Core.IsValidObj(shipActor) then
+            cachedShipObj = nil
+            cachedShipObjAddr = nil
+            cachedShipActor = nil
             -- Player exited the pilot seat: restore original 1st-person camera and stop polling
             if ActiveShipAddr and SavedOriginalCamera[ActiveShipAddr] then
                 RestoreShipCameraSnapshot(SavedOriginalCamera[ActiveShipAddr])
@@ -1564,7 +1595,7 @@ local function StartScrollPoll()
             ScrollPollActive = false
             ResetTelemetryTrack()
             UpdateShipLegend(pc)
-            return false
+            return false, false
         end
 
         local now = os.clock()
@@ -1586,6 +1617,7 @@ local function StartScrollPoll()
         local blocking = showCursor or hasCurrentWin
             or (Core.IsSelectingAnyRegisteredKeybind and Core.IsSelectingAnyRegisteredKeybind() == true)
         local needsApply = false
+        local activeBlend = false
 
         if not blocking then
             -- 1. Scroll-wheel manual zoom & MMB reset
@@ -1606,7 +1638,12 @@ local function StartScrollPoll()
                     mmbPressed = (pc:WasInputKeyJustPressed(KEY_MMB) == true)
                 end
             end)
-            local isBoosting = IsShipActivelyBoosting(shipObj, pc)
+
+            if cachedIsBoosting or (now - lastBoostCheckClock) >= 0.05 then
+                lastBoostCheckClock = now
+                cachedIsBoosting = IsShipActivelyBoosting(shipObj, pc)
+            end
+            local isBoosting = cachedIsBoosting
 
             if mmbPressed and math.abs(ZoomMultiplier - DEFAULT_ZOOM_MULT) > 0.001 then
                 ZoomMultiplier = DEFAULT_ZOOM_MULT
@@ -1628,6 +1665,7 @@ local function StartScrollPoll()
             -- 2. Smooth reactive boost camera (tracks actual shipObj.bBoosting & BoostCharge)
             local targetBlend = isBoosting and 1.0 or 0.0
             if math.abs(BoostBlend - targetBlend) > 0.001 then
+                activeBlend = true
                 local rate = isBoosting and 7.5 or 4.5
                 local alpha = 1.0 - math.exp(-rate * dt)
                 BoostBlend = BoostBlend + (targetBlend - BoostBlend) * alpha
@@ -1637,6 +1675,7 @@ local function StartScrollPoll()
                 needsApply = true
             end
         elseif BoostBlend > 0.001 then
+            activeBlend = true
             BoostBlend = math.max(0.0, BoostBlend - dt * 5.0)
             needsApply = true
         end
@@ -1645,18 +1684,19 @@ local function StartScrollPoll()
             ApplyShipCameraState(pc, false)
         end
 
-        if (now - lastTelemClock) >= 0.15 then
+        if (now - lastTelemClock) >= 0.20 then
             lastTelemClock = now
             pcall(UpdateShipTelemetry, shipActor, shipObj, pc)
         end
 
-        return true
+        return true, activeBlend
     end
 
     local function Tick()
-        local ok, keepGoing = pcall(TickBody)
+        local ok, keepGoing, activeBlend = pcall(TickBody)
         if ok and keepGoing then
-            ExecuteInGameThreadAfterFrames(1, Tick)
+            -- Run every frame only during active boost zoom transitions; otherwise every 2 frames to halve UE4SS lock overhead
+            ExecuteInGameThreadAfterFrames(activeBlend and 1 or 2, Tick)
         elseif myGen == ScrollPollGen then
             ScrollPollActive = false
         end
