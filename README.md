@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.png" alt="Elvenide's Ship QoL" width="128" height="128" />
+</p>
+
 # Elvenide's Ship QoL
 
 **Elvenide's Ship QoL** is a ship flight quality-of-life mod for **Main Sequence** adding a toggleable 3rd-person ship camera with scroll zoom and telemetry wings, plus instant zero-throttle braking, built with UE4SS Lua.
